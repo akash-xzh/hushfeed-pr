@@ -339,14 +339,53 @@ public final class FollowBridge {
 
     /** The signed-in account, so a bridge that cannot read it says so plainly. */
     private static JSONObject handleMe() throws Exception {
+        String[] self = selfIds();
         return new JSONObject()
                 .put("ok", true)
                 .put("package", appPackage)
-                .put("my_uid", String.valueOf(SignedInUser.id()))
-                .put("my_sec_uid", String.valueOf(SignedInUser.secId()))
+                .put("my_uid", self[0] == null ? "null" : self[0])
+                .put("my_sec_uid", self[1] == null ? "null" : self[1])
                 .put("handle", String.valueOf(SignedInUser.handle()))
+                .put("source", self[2])
                 .put("liked_error", lastLikedError);
     }
+
+    /**
+     * The signed-in account's uid and sec_uid, from the account service when this build has it
+     * and otherwise from TikTok's own self-profile reply. TikTok Lite ships without the account
+     * service class, so the reply is the only route there.
+     */
+    private static String[] selfIds() {
+        String uid = SignedInUser.id();
+        String secUid = SignedInUser.secId();
+        if (uid != null || secUid != null) return new String[]{uid, secUid, "account_service"};
+        String cachedUid = selfUid;
+        String cachedSec = selfSecUid;
+        if (cachedUid != null || cachedSec != null) return new String[]{cachedUid, cachedSec, "self_profile_cached"};
+        try {
+            String body = AccountCountry.fetch("/aweme/v1/user/profile/self/", new LinkedHashMap<>());
+            if (body != null && !body.isEmpty()) {
+                JSONObject root = new JSONObject(body);
+                JSONObject user = root.optJSONObject("user");
+                if (user != null) {
+                    String u = user.optString("uid", "");
+                    String s = user.optString("sec_uid", "");
+                    if (!u.isEmpty()) selfUid = u;
+                    if (!s.isEmpty()) selfSecUid = s;
+                    if (!u.isEmpty() || !s.isEmpty()) {
+                        return new String[]{selfUid, selfSecUid, "self_profile"};
+                    }
+                }
+                lastLikedError = "self profile gave no user: " + body.substring(0, Math.min(140, body.length()));
+            }
+        } catch (Throwable t) {
+            lastLikedError = "self profile failed: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
+        return new String[]{null, null, "none"};
+    }
+
+    private static volatile String selfUid;
+    private static volatile String selfSecUid;
 
     private static volatile String lastLikedError = "";
 
@@ -363,10 +402,11 @@ public final class FollowBridge {
     /** Reads the signed-in account's Liked videos ids, or null when the list can't be read. */
     private static JSONArray likedIds(int count) {
         try {
-            String myUid = SignedInUser.id();
-            String mySecUid = SignedInUser.secId();
+            String[] self = selfIds();
+            String myUid = self[0];
+            String mySecUid = self[1];
             if (myUid == null && mySecUid == null) {
-                lastLikedError = "no signed-in account (uid and sec_uid null)";
+                if (lastLikedError.isEmpty()) lastLikedError = "no signed-in account (uid and sec_uid null)";
                 return null;
             }
             Map<String, String> q = new LinkedHashMap<>();
