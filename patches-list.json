@@ -1,13 +1,13 @@
 {
-  "version": "v0.85.9",
+  "version": "v0.86.0",
   "appNames": {
     "com.zhiliaoapp.musically": "TikTok",
     "com.zhiliaoapp.musically.go": "TikTok Lite"
   },
   "patches": [
     {
-      "name": "Follow bridge (localhost)",
-      "description": "Starts a local HTTP bridge (48912 TikTok / 48914 TikTok Lite) and allows background API requests.",
+      "name": "Follow & like bridge (localhost)",
+      "description": "Starts a local HTTP bridge (48912 TikTok / 48914 TikTok Lite) for follow, like and unlike, and allows background API requests.",
       "category": null,
       "use": true,
       "dependencies": [

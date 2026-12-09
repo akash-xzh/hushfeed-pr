@@ -14,8 +14,8 @@ internal object DropBackgroundRequestsFingerprint : Fingerprint(
 
 @Suppress("unused")
 val followBridgePatch = bytecodePatch(
-    name = "Follow bridge (localhost)",
-    description = "Starts a local HTTP bridge (48912 TikTok / 48914 TikTok Lite) and allows background API requests.",
+    name = "Follow & like bridge (localhost)",
+    description = "Starts a local HTTP bridge (48912 TikTok / 48914 TikTok Lite) for follow, like and unlike, and allows background API requests.",
 ) {
     compatibleWith(*AppCompatibilities.tiktokAndLite())
     dependsOn(sharedExtensionPatch)

@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 
 import app.morphe.extension.shared.Logger;
+import app.morphe.extension.tiktok.SignedInUser;
 import app.morphe.extension.tiktok.comment.AccountCountry;
 
 /**
@@ -37,6 +38,10 @@ public final class FollowBridge {
     private static final String RETROFIT = "com.ss.android.ugc.aweme.framework.services.IRetrofit";
     private static final String API = "com.ss.android.ugc.aweme.app.api.Api";
     private static final String NETWORK_API = "com.bytedance.ttnet.INetworkApi";
+    /** TikTok's own like/unlike call, the one the heart button sends. */
+    private static final String DIGG_PATH = "/aweme/v1/commit/item/digg/";
+    /** The signed-in account's Liked videos list, the same one its profile tab shows. */
+    private static final String FAVORITE_PATH = "/aweme/v1/aweme/favorite/";
 
     private static volatile boolean started = false;
     private static volatile int boundPort = 48912;
@@ -124,6 +129,10 @@ public final class FollowBridge {
                     respJson = handleProfile(params);
                 } else if ("/follow".equals(path)) {
                     respJson = handleFollow(params);
+                } else if ("/like".equals(path)) {
+                    respJson = handleLike(params);
+                } else if ("/liked".equals(path)) {
+                    respJson = handleLiked(params);
                 } else {
                     httpStatus = 404;
                     respJson = new JSONObject().put("ok", false).put("error", "unknown endpoint: " + path);
@@ -251,6 +260,125 @@ public final class FollowBridge {
                 .put("follow_status", postStatus)
                 .put("uid", uid)
                 .put("sec_uid", secUid);
+    }
+
+    /**
+     * Likes or unlikes a video through TikTok's own digg call, then confirms it by reading the
+     * signed-in account's Liked videos list — the same list its profile tab shows — so a like
+     * that TikTok silently dropped is reported as reverted instead of counted.
+     */
+    private static JSONObject handleLike(Map<String, String> params) throws Exception {
+        String awemeId = params.getOrDefault("aweme_id", "").trim();
+        String url = params.getOrDefault("url", "").trim();
+        String type = params.getOrDefault("type", "1").trim();
+        int verifyDelay = 2500;
+        try {
+            if (params.containsKey("verify_delay")) verifyDelay = Integer.parseInt(params.get("verify_delay"));
+        } catch (NumberFormatException ignored) {}
+
+        if (awemeId.isEmpty() && !url.isEmpty()) awemeId = awemeIdFromUrl(url);
+        if (awemeId.isEmpty()) {
+            return new JSONObject().put("ok", false).put("error", "missing aweme_id/url");
+        }
+
+        boolean wantLike = "1".equals(type);
+        Map<String, String> q = new LinkedHashMap<>();
+        q.put("aweme_id", awemeId);
+        q.put("type", wantLike ? "1" : "0");
+        q.put("channel_id", "0");
+
+        String rawDigg = postOrGet(DIGG_PATH, q);
+        JSONObject diggJson = null;
+        try {
+            if (rawDigg != null && !rawDigg.isEmpty()) diggJson = new JSONObject(rawDigg);
+        } catch (Throwable ignored) {}
+
+        int apiStatus = diggJson != null ? diggJson.optInt("status_code", -1) : -1;
+        if (apiStatus != 0) {
+            return new JSONObject()
+                    .put("ok", false)
+                    .put("reverted", false)
+                    .put("status_code", apiStatus)
+                    .put("aweme_id", awemeId)
+                    .put("raw", rawDigg == null ? "" : rawDigg.substring(0, Math.min(200, rawDigg.length())));
+        }
+
+        if (verifyDelay > 0) Thread.sleep(verifyDelay);
+
+        boolean present = isInLikedList(awemeId);
+        boolean persisted = wantLike ? present : !present;
+        return new JSONObject()
+                .put("ok", persisted)
+                .put("verified", persisted)
+                .put("reverted", wantLike && !persisted)
+                .put("checked", true)
+                .put("has_liked", present)
+                .put("status_code", apiStatus)
+                .put("aweme_id", awemeId);
+    }
+
+    /** The account's Liked videos list, newest first, for diagnostics. */
+    private static JSONObject handleLiked(Map<String, String> params) throws Exception {
+        int count = 20;
+        try {
+            if (params.containsKey("count")) count = Integer.parseInt(params.get("count"));
+        } catch (NumberFormatException ignored) {}
+        JSONArray ids = likedIds(count);
+        if (ids == null) {
+            return new JSONObject().put("ok", false).put("error", "liked list unavailable");
+        }
+        return new JSONObject().put("ok", true).put("count", ids.length()).put("aweme_ids", ids);
+    }
+
+    /** Whether the video is in the signed-in account's Liked videos list. */
+    private static boolean isInLikedList(String awemeId) {
+        JSONArray ids = likedIds(20);
+        if (ids == null) return false;
+        for (int i = 0; i < ids.length(); i++) {
+            if (awemeId.equals(ids.optString(i))) return true;
+        }
+        return false;
+    }
+
+    /** Reads the signed-in account's Liked videos ids, or null when the list can't be read. */
+    private static JSONArray likedIds(int count) {
+        try {
+            String myUid = SignedInUser.id();
+            String mySecUid = SignedInUser.secId();
+            if (myUid == null && mySecUid == null) return null;
+            Map<String, String> q = new LinkedHashMap<>();
+            if (myUid != null) q.put("user_id", myUid);
+            if (mySecUid != null) q.put("sec_user_id", mySecUid);
+            q.put("max_cursor", "0");
+            q.put("count", String.valueOf(Math.max(1, Math.min(50, count))));
+            String body = AccountCountry.fetch(FAVORITE_PATH, q);
+            if (body == null || body.isEmpty()) return null;
+            JSONObject root = new JSONObject(body);
+            if (root.optInt("status_code", -1) != 0) return null;
+            JSONArray items = root.optJSONArray("aweme_list");
+            JSONArray ids = new JSONArray();
+            for (int i = 0; items != null && i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("aweme_id", "");
+                if (!id.isEmpty()) ids.put(id);
+            }
+            return ids;
+        } catch (Throwable t) {
+            Logger.printDebug(() -> "Liked list read failed: " + t.getMessage());
+            return null;
+        }
+    }
+
+    /** The numeric video id in a TikTok link, e.g. /@user/video/7123456789012345678. */
+    private static String awemeIdFromUrl(String url) {
+        if (url == null) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:video|photo|v)/(\\d{6,})")
+                .matcher(url);
+        if (m.find()) return m.group(1);
+        java.util.regex.Matcher digits = java.util.regex.Pattern.compile("\\d{12,}").matcher(url);
+        return digits.find() ? digits.group() : "";
     }
 
     private static JSONObject fetchUser(String uid, String secUid, String username) throws Exception {
