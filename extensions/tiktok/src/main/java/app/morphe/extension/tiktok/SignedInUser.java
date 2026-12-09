@@ -24,7 +24,9 @@ public final class SignedInUser {
     public static volatile String secIdForTests;
 
     private static volatile Lookups lookups;
-    private static volatile boolean unavailable;
+    /** When the next lookup attempt is allowed. The account class arrives with a secondary dex,
+     *  so a miss at startup must not be remembered as permanent. */
+    private static volatile long nextAttemptAt;
 
     private static final class Lookups {
         final Object manager;
@@ -52,7 +54,7 @@ public final class SignedInUser {
             Object service = found.getService.invoke(found.manager, found.accountClass);
             if (service == null || !Boolean.TRUE.equals(found.isLogin.invoke(service))) return null;
             Object id = found.getCurUserId.invoke(service);
-            return id instanceof String && !((String) id).isEmpty() ? (String) id : null;
+            return asId(id);
         } catch (Throwable ignored) {
             // Not signed in yet, or the service is still starting. Whoever asks treats it as unknown.
             return null;
@@ -103,15 +105,24 @@ public final class SignedInUser {
             Object user = found.accountClass.getMethod("getCurUser").invoke(service);
             if (user == null) return null;
             Object value = user.getClass().getMethod(getter).invoke(user);
-            return value instanceof String && !((String) value).isEmpty() ? (String) value : null;
+            return asId(value);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
+    /** TikTok Lite answers some of these with a Long, so anything non-empty counts. */
+    private static String asId(Object value) {
+        if (value == null) return null;
+        String s = String.valueOf(value);
+        return s.isEmpty() || "null".equals(s) ? null : s;
+    }
+
     private static Lookups lookups() {
         Lookups found = lookups;
-        if (found != null || unavailable) return found;
+        if (found != null) return found;
+        long now = System.currentTimeMillis();
+        if (now < nextAttemptAt) return null;
         try {
             Class<?> managerClass = Class.forName(SERVICE_MANAGER_CLASS);
             Class<?> accountClass = Class.forName(ACCOUNT_USER_SERVICE_CLASS);
@@ -121,11 +132,12 @@ public final class SignedInUser {
             lookups = found;
             return found;
         } catch (ClassNotFoundException | NoSuchMethodException missing) {
-            // A build where the account service moved. Nothing will find it later either.
-            unavailable = true;
+            // The class arrives with a secondary dex; ask again shortly instead of giving up.
+            nextAttemptAt = System.currentTimeMillis() + 3000L;
             return null;
         } catch (Throwable early) {
             // The manager isn't ready yet; the next call asks again.
+            nextAttemptAt = System.currentTimeMillis() + 1000L;
             return null;
         }
     }
