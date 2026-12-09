@@ -133,6 +133,8 @@ public final class FollowBridge {
                     respJson = handleLike(params);
                 } else if ("/liked".equals(path)) {
                     respJson = handleLiked(params);
+                } else if ("/me".equals(path)) {
+                    respJson = handleMe();
                 } else {
                     httpStatus = 404;
                     respJson = new JSONObject().put("ok", false).put("error", "unknown endpoint: " + path);
@@ -325,10 +327,28 @@ public final class FollowBridge {
         } catch (NumberFormatException ignored) {}
         JSONArray ids = likedIds(count);
         if (ids == null) {
-            return new JSONObject().put("ok", false).put("error", "liked list unavailable");
+            return new JSONObject()
+                    .put("ok", false)
+                    .put("error", "liked list unavailable")
+                    .put("my_uid", String.valueOf(SignedInUser.id()))
+                    .put("my_sec_uid", String.valueOf(SignedInUser.secId()))
+                    .put("detail", lastLikedError);
         }
         return new JSONObject().put("ok", true).put("count", ids.length()).put("aweme_ids", ids);
     }
+
+    /** The signed-in account, so a bridge that cannot read it says so plainly. */
+    private static JSONObject handleMe() throws Exception {
+        return new JSONObject()
+                .put("ok", true)
+                .put("package", appPackage)
+                .put("my_uid", String.valueOf(SignedInUser.id()))
+                .put("my_sec_uid", String.valueOf(SignedInUser.secId()))
+                .put("handle", String.valueOf(SignedInUser.handle()))
+                .put("liked_error", lastLikedError);
+    }
+
+    private static volatile String lastLikedError = "";
 
     /** Whether the video is in the signed-in account's Liked videos list. */
     private static boolean isInLikedList(String awemeId) {
@@ -345,16 +365,27 @@ public final class FollowBridge {
         try {
             String myUid = SignedInUser.id();
             String mySecUid = SignedInUser.secId();
-            if (myUid == null && mySecUid == null) return null;
+            if (myUid == null && mySecUid == null) {
+                lastLikedError = "no signed-in account (uid and sec_uid null)";
+                return null;
+            }
             Map<String, String> q = new LinkedHashMap<>();
             if (myUid != null) q.put("user_id", myUid);
             if (mySecUid != null) q.put("sec_user_id", mySecUid);
             q.put("max_cursor", "0");
             q.put("count", String.valueOf(Math.max(1, Math.min(50, count))));
             String body = AccountCountry.fetch(FAVORITE_PATH, q);
-            if (body == null || body.isEmpty()) return null;
+            if (body == null || body.isEmpty()) {
+                lastLikedError = "empty favorite reply";
+                return null;
+            }
             JSONObject root = new JSONObject(body);
-            if (root.optInt("status_code", -1) != 0) return null;
+            if (root.optInt("status_code", -1) != 0) {
+                lastLikedError = "favorite status " + root.optInt("status_code", -1)
+                        + " " + body.substring(0, Math.min(160, body.length()));
+                return null;
+            }
+            lastLikedError = "";
             JSONArray items = root.optJSONArray("aweme_list");
             JSONArray ids = new JSONArray();
             for (int i = 0; items != null && i < items.length(); i++) {
@@ -365,6 +396,7 @@ public final class FollowBridge {
             }
             return ids;
         } catch (Throwable t) {
+            lastLikedError = t.getClass().getSimpleName() + ": " + t.getMessage();
             Logger.printDebug(() -> "Liked list read failed: " + t.getMessage());
             return null;
         }
