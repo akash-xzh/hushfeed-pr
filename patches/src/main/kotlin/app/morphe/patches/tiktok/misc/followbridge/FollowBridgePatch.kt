@@ -19,6 +19,7 @@ val followBridgePatch = bytecodePatch(
 ) {
     compatibleWith(*AppCompatibilities.tiktokAndLite())
     dependsOn(sharedExtensionPatch)
+    dependsOn(tiktokBridgeKeepAlivePatch)
 
     execute {
         for (method in launcherOnCreates(packageMetadata.packageName)) {

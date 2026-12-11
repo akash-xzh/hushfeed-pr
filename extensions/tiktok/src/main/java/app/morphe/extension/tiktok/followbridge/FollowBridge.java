@@ -1,6 +1,7 @@
 package app.morphe.extension.tiktok.followbridge;
 
 import android.app.Activity;
+import android.content.Context;
 import android.os.Bundle;
 
 import org.json.JSONArray;
@@ -55,6 +56,17 @@ public final class FollowBridge {
     public static void install(Activity activity, Bundle savedInstanceState) {
         if (activity != null && appPackage.isEmpty()) {
             try { appPackage = activity.getPackageName(); } catch (Throwable ignored) {}
+        }
+        // The foreground service keeps the process resident past the recents-lock cap; the
+        // server below still starts here so a refused service never leaves the bridge down.
+        if (activity != null) BridgeService.start(activity.getApplicationContext());
+        install(activity == null ? null : activity.getApplicationContext());
+    }
+
+    /** Starts the bridge from a plain context, used by {@link BridgeService}. */
+    public static void install(Context context) {
+        if (context != null && appPackage.isEmpty()) {
+            try { appPackage = context.getPackageName(); } catch (Throwable ignored) {}
         }
         androidUserId = android.os.Process.myUid() / 100000;
         if (started) return;
